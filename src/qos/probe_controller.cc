@@ -77,8 +77,14 @@ std::vector<ProbeClusterConfig> ProbeController::SetBitrates(
       // estimate then initiate probing.
       if (!estimated_bitrate_.IsZero() && old_max_bitrate < max_bitrate_ &&
           estimated_bitrate_ < max_bitrate_) {
-        return InitiateProbing(at_time, std::vector<DataRate>{max_bitrate_},
-                               false);
+        const double scale =
+            relay_path_ && relay_config_.further_probe_scale > 1.0
+                ? relay_config_.further_probe_scale
+                : config_.further_exponential_probe_scale;
+        const DataRate next_probe =
+            std::min(max_bitrate_, estimated_bitrate_ * scale);
+        return InitiateProbing(at_time, std::vector<DataRate>{next_probe},
+                               next_probe < max_bitrate_);
       }
       break;
   }

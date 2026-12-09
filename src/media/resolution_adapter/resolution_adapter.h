@@ -43,13 +43,15 @@ class ResolutionAdapter {
                           int target_height, RawFrame& scaled_frame);
 
   std::pair<int, int> GetNextLowerResolution(int current_w, int current_h,
-                                             int source_w, int source_h);
+                                             int source_w, int source_h,
+                                             int min_pixels = 0);
   std::pair<int, int> GetNextHigherResolution(int current_w, int current_h,
                                               int source_w, int source_h);
 
  public:
   std::vector<ResolutionBitrateLimits> GetBitrateLimits() const;
   int GetMaxPixelsForQuality() const;
+  int GetMinAdaptivePixels(int source_width, int source_height) const;
 
   int SetTargetBitrate(int bitrate);
 

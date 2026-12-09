@@ -1,4 +1,5 @@
 #include "openh264_encoder.h"
+#include "openh264_tuning.h"
 #include "video_frame_rate.h"
 
 #include <chrono>
@@ -98,28 +99,18 @@ int OpenH264Encoder::InitEncoderParams(int width, int height) {
   // OpenH264 also disables AQ during validation for SCREEN_CONTENT_REAL_TIME.
   if (desktop_realtime_rate_control_) encoder_params_.bEnableAdaptiveQuant = false;
   encoder_params_.fMaxFrameRate = max_fps_;
+  const OpenH264TuningParams tuning = ResolveOpenH264Tuning(
+      video_content_type_, video_degradation_preference_,
+      std::thread::hardware_concurrency());
   encoder_params_.iComplexityMode =
-      video_degradation_preference_ ==
-              MiniRtcVideoDegradationPreference::MaintainFrameRate
-          ? LOW_COMPLEXITY
-          : MEDIUM_COMPLEXITY;
-  // Frame-rate priority lowers resolution before the encoder is allowed to
-  // skip. Quality and balanced modes let rate control reduce temporal output
-  // before spending more bandwidth on every captured frame.
-  encoder_params_.bEnableFrameSkip =
-      video_degradation_preference_ !=
-      MiniRtcVideoDegradationPreference::MaintainFrameRate;
+      tuning.use_low_complexity ? LOW_COMPLEXITY : MEDIUM_COMPLEXITY;
+  encoder_params_.bEnableFrameSkip = tuning.enable_frame_skip;
   encoder_params_.uiIntraPeriod = key_frame_interval_;
   encoder_params_.eSpsPpsIdStrategy = SPS_LISTING;
   encoder_params_.uiMaxNalSize = max_payload_size_;
-  encoder_params_.iMinQp = 18;
-  encoder_params_.iMaxQp = 34;
-  // Threading model: use auto.
-  //  0: auto (dynamic imp. internal encoder)
-  //  1: single thread (default value)
-  // >1: number of threads
-  encoder_params_.iMultipleThreadIdc =
-      std::min((int)std::thread::hardware_concurrency() / 2, 8);
+  encoder_params_.iMinQp = tuning.min_qp;
+  encoder_params_.iMaxQp = tuning.max_qp;
+  encoder_params_.iMultipleThreadIdc = tuning.thread_count;
   // The base spatial layer 0 is the only one we use.
   encoder_params_.sSpatialLayers[0].iVideoWidth = encoder_params_.iPicWidth;
   encoder_params_.sSpatialLayers[0].iVideoHeight = encoder_params_.iPicHeight;
@@ -130,10 +121,16 @@ int OpenH264Encoder::InitEncoderParams(int width, int height) {
       encoder_params_.iMaxBitrate;
   encoder_params_.sSpatialLayers[0].uiLevelIdc = max_fps_ > 60 ? LEVEL_UNKNOWN : LEVEL_5_2;
 
-  // SingleNalUnit
-  encoder_params_.sSpatialLayers[0].sSliceArgument.uiSliceNum = 0;
-  encoder_params_.sSpatialLayers[0].sSliceArgument.uiSliceMode =
-      SM_FIXEDSLCNUM_SLICE;  // enabled dynamic slicing for multi-thread
+  if (tuning.slice_count > 1) {
+    encoder_params_.sSpatialLayers[0].sSliceArgument.uiSliceMode =
+        SM_FIXEDSLCNUM_SLICE;
+    encoder_params_.sSpatialLayers[0].sSliceArgument.uiSliceNum =
+        static_cast<unsigned int>(tuning.slice_count);
+  } else {
+    encoder_params_.sSpatialLayers[0].sSliceArgument.uiSliceMode =
+        SM_SINGLE_SLICE;
+    encoder_params_.sSpatialLayers[0].sSliceArgument.uiSliceNum = 1;
+  }
   // encoder_params_.sSpatialLayers[0].sSliceArgument.uiSliceSizeConstraint =
   //     static_cast<unsigned int>(max_payload_size_);
 
@@ -207,6 +204,13 @@ int OpenH264Encoder::Init(const MediaCodecConfig& config) {
     LOG_ERROR("Failed to initialize OpenH264 encoder");
     return -1;
   }
+  LOG_INFO("OpenH264 initialized: {}x{} fps={} threads={} slices={} complexity={} frame_skip={} qp=[{},{}] max_bps={}",
+           frame_width_, frame_height_, max_fps_,
+           encoder_params_.iMultipleThreadIdc,
+           encoder_params_.sSpatialLayers[0].sSliceArgument.uiSliceNum,
+           encoder_params_.iComplexityMode == LOW_COMPLEXITY ? "low" : "medium",
+           encoder_params_.bEnableFrameSkip, encoder_params_.iMinQp,
+           encoder_params_.iMaxQp, max_bitrate_);
 
   video_format_ = EVideoFormatType::videoFormatI420;
   ret = openh264_encoder_->SetOption(ENCODER_OPTION_DATAFORMAT, &video_format_);

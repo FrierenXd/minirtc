@@ -184,7 +184,8 @@ void IceTransportController::Create(bool offer_peer, std::string remote_user_id,
       starting_bitrates_, disable_receiver_padding_probing_);
   if (video_bitrate_limit_bps_ > 0)
     controller_->SetMaxTotalAllocatedBitrate(
-        DataRate::BitsPerSec(video_bitrate_limit_bps_));
+        DataRate::BitsPerSec(video_bitrate_limit_bps_),
+        webrtc::Timestamp::Millis(webrtc_clock_->TimeInMilliseconds()));
   const int relay_path_state =
       relay_path_state_.load(std::memory_order_acquire);
   if (relay_path_state >= 0) {
@@ -2123,21 +2124,30 @@ void IceTransportController::MaybeDegradeResolutionOnEncodeTime(
 
   int downgrade_steps = 1;
   if (!context->encoded_frame_rate_ready) {
-    downgrade_steps = startup_critical_encode_backlog ? 3 : 1;
+    downgrade_steps =
+        (startup_critical_encode_backlog && !balanced_screen_content) ? 3 : 1;
   } else if (context->measured_encoded_frame_rate < 10 ||
              sustained_critical_encode_backlog) {
-    downgrade_steps = 3;
+    downgrade_steps =
+        balanced_screen_content
+            ? (context->measured_encoded_frame_rate < 10 ? 2 : 1)
+            : 3;
   } else if (context->measured_encoded_frame_rate < kCriticalFrameRate) {
-    downgrade_steps = 2;
+    downgrade_steps = balanced_screen_content ? 1 : 2;
   }
 
+  const int min_adaptive_pixels =
+      resolution_adapter_
+          ? resolution_adapter_->GetMinAdaptivePixels(context->source_width,
+                                                      context->source_height)
+          : 0;
   int nw = bw;
   int nh = bh;
   for (int step = 0; step < downgrade_steps; ++step) {
     const auto next = resolution_adapter_
                           ? resolution_adapter_->GetNextLowerResolution(
                                 nw, nh, context->source_width,
-                                context->source_height)
+                                context->source_height, min_adaptive_pixels)
                           : std::pair<int, int>{-1, -1};
     if (next.first <= 0 || next.second <= 0) {
       break;
@@ -3131,11 +3141,22 @@ int IceTransportController::UpdateVideoBitrateLimit(int max_bitrate_bps) {
     if (!self || !self->is_running_.load()) return;
     if (self->video_bitrate_limit_bps_ == max_bitrate_bps) return;
     self->video_bitrate_limit_bps_ = max_bitrate_bps;
-    if (self->controller_)
-      self->controller_->SetMaxTotalAllocatedBitrate(
-          DataRate::BitsPerSec(max_bitrate_bps));
     if (self->paced_sender_)
       self->paced_sender_->SetProbeBitrateLimit(max_bitrate_bps);
+    if (self->controller_) {
+      auto update = self->controller_->SetMaxTotalAllocatedBitrate(
+          DataRate::BitsPerSec(max_bitrate_bps),
+          webrtc::Timestamp::Millis(self->webrtc_clock_->TimeInMilliseconds()));
+      if (!update.probe_cluster_configs.empty() && self->task_queue_pacer_ &&
+          self->paced_sender_) {
+        auto probes = std::move(update.probe_cluster_configs);
+        self->task_queue_pacer_->PostTask(
+            [weak, probes = std::move(probes)]() mutable {
+              if (auto owner = weak.lock(); owner && owner->paced_sender_)
+                owner->paced_sender_->CreateProbeClusters(std::move(probes));
+            });
+      }
+    }
     self->UpdateFecProtection();
     self->UpdateVideoBitrateAllocation();
   }) ? 0 : -1;

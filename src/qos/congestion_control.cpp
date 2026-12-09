@@ -265,8 +265,28 @@ void CongestionControl::OnVideoSendPaused(bool paused, Timestamp /*at_time*/) {
   if (paused) pending_relay_probe_.reset();
 }
 
-void CongestionControl::SetMaxTotalAllocatedBitrate(DataRate bitrate) {
+NetworkControlUpdate CongestionControl::SetMaxTotalAllocatedBitrate(
+    DataRate bitrate, Timestamp at_time) {
+  NetworkControlUpdate update;
   probe_controller_->SetMaxTotalAllocatedBitrate(bitrate);
+  const DataRate default_max =
+      DataRate::BitsPerSec(kDefaultMaxNetworkBitrateBps);
+  const DataRate target_max =
+      bitrate > DataRate::Zero() ? std::max(default_max, bitrate) : default_max;
+  if (initial_constraints_) {
+    initial_constraints_->max_data_rate = target_max;
+    return update;
+  }
+  if (target_max != max_data_rate_) {
+    max_data_rate_ = target_max;
+    ClampConstraints();
+    bandwidth_estimation_->SetMinMaxBitrate(min_data_rate_, max_data_rate_);
+    if (at_time.IsFinite()) {
+      update.probe_cluster_configs = probe_controller_->SetBitrates(
+          min_data_rate_, DataRate::Zero(), max_data_rate_, at_time);
+    }
+  }
+  return update;
 }
 
 void CongestionControl::UpdatePacketLoss(Timestamp at_time) {

@@ -196,6 +196,29 @@ int ResolutionAdapter::GetMaxPixelsForQuality() const {
   }
 }
 
+int ResolutionAdapter::GetMinAdaptivePixels(int source_width,
+                                            int source_height) const {
+  if (source_width <= 0 || source_height <= 0) {
+    return 0;
+  }
+  const int source_pixels =
+      std::min(source_width * source_height, GetMaxPixelsForQuality());
+  if (video_content_type_ != MiniRtcVideoContentType::ScreenContent) {
+    return std::min(kResolutionSteps[0].first * kResolutionSteps[0].second,
+                    source_pixels);
+  }
+  switch (video_degradation_preference_) {
+    case MiniRtcVideoDegradationPreference::MaintainResolution:
+      return source_pixels;
+    case MiniRtcVideoDegradationPreference::Balanced:
+      return std::min(1280 * 720, source_pixels);
+    case MiniRtcVideoDegradationPreference::MaintainFrameRate:
+      return std::min(960 * 540, source_pixels);
+  }
+  return std::min(kResolutionSteps[0].first * kResolutionSteps[0].second,
+                  source_pixels);
+}
+
 float ResolutionAdapter::GetBitrateCoefficient() const {
   if (video_content_type_ != MiniRtcVideoContentType::ScreenContent) {
     return kLegacyBitrateCoeff;
@@ -404,7 +427,8 @@ int ResolutionAdapter::ResolutionDowngrade(const RawFrame& video_frame,
 std::pair<int, int> ResolutionAdapter::GetNextLowerResolution(int current_w,
                                                               int current_h,
                                                               int source_w,
-                                                              int source_h) {
+                                                              int source_h,
+                                                              int min_pixels) {
   auto limits = GetBitrateLimits();
   if (limits.empty()) {
     return {-1, -1};
@@ -414,8 +438,11 @@ std::pair<int, int> ResolutionAdapter::GetNextLowerResolution(int current_w,
   }
 
   const int source_area = source_w * source_h;
-  const int min_area = std::min(
+  int min_area = std::min(
       limits.front().width * limits.front().height, source_area);
+  if (min_pixels > 0) {
+    min_area = std::max(min_area, std::min(min_pixels, source_area));
+  }
   const int64_t current_area = static_cast<int64_t>(current_w) * current_h;
   if (current_area > source_area) {
     return {source_w, source_h};

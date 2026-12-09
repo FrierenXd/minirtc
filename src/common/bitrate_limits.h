@@ -9,7 +9,8 @@
 namespace minirtc {
 
 inline constexpr int kDefaultMaxNetworkBitrateBps = 20'000'000;
-inline constexpr int kDefaultMaxEncoderBitrateBps = 30'000'000;
+inline constexpr int kMaxConfigurableBitrateBps = 100'000'000;
+inline constexpr int kDefaultMaxEncoderBitrateBps = kMaxConfigurableBitrateBps;
 inline constexpr int kMaxEncoderOvershootPercent = 50;
 
 struct StartingBitrates {
@@ -17,7 +18,7 @@ struct StartingBitrates {
   int relay_bps = 1'500'000;
 
   static bool IsValid(int bps) {
-    return bps >= 300'000 && bps <= kDefaultMaxNetworkBitrateBps;
+    return bps >= 300'000 && bps <= kMaxConfigurableBitrateBps;
   }
 
   static StartingBitrates Normalize(int direct_bps, int relay_bps) {
