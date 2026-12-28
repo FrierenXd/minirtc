@@ -4170,10 +4170,13 @@ void IceTransportController::PostUpdates(webrtc::NetworkControlUpdate update) {
             // while the estimate is confirmed.
             int downgrade_width = target_width;
             int downgrade_height = target_height;
+            const int min_adaptive_pixels =
+                resolution_adapter_->GetMinAdaptivePixels(source_width,
+                                                          source_height);
             const auto next_resolution =
                 resolution_adapter_->GetNextLowerResolution(
                     current_width, current_height, source_width,
-                    source_height);
+                    source_height, min_adaptive_pixels);
             if (next_resolution.first > 0 && next_resolution.second > 0) {
               const int64_t next_area =
                   static_cast<int64_t>(next_resolution.first) *

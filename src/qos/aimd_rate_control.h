@@ -55,6 +55,7 @@ class AimdRateControl {
   void SetRtt(TimeDelta rtt);
   DataRate Update(const RateControlInput& input, Timestamp at_time);
   void SetInApplicationLimitedRegion(bool in_alr);
+  void SetAlrBackoffFloor(double floor_ratio);
   void SetEstimate(DataRate bitrate, Timestamp at_time);
 
   // Returns the increase rate when used bandwidth is near the link capacity.
@@ -94,6 +95,7 @@ class AimdRateControl {
   Timestamp time_first_throughput_estimate_;
   bool bitrate_is_initialized_;
   double beta_;
+  double alr_backoff_floor_ = 0.0;
   bool in_alr_;
   TimeDelta rtt_;
   const bool send_side_;

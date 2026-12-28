@@ -248,6 +248,10 @@ void DelayBasedBwe::SetMinBitrate(DataRate min_bitrate) {
   rate_control_.SetMinBitrate(min_bitrate);
 }
 
+void DelayBasedBwe::SetAlrBackoffFloor(double floor_ratio) {
+  rate_control_.SetAlrBackoffFloor(floor_ratio);
+}
+
 TimeDelta DelayBasedBwe::GetExpectedBwePeriod() const {
   return rate_control_.GetExpectedBandwidthPeriod();
 }

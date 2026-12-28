@@ -98,8 +98,11 @@ NetworkControlUpdate CongestionControl::SetRelayPath(bool relay_path,
              relay_config_.continuation_observation_ms,
              relay_config_.failed_probe_backoff_ms);
   }
+  const double alr_backoff_floor =
+      relay_path ? relay_config_.alr_overuse_backoff_floor : 0.0;
   if (initial_constraints_) {
     initial_constraints_->starting_rate = start;
+    delay_based_bwe_->SetAlrBackoffFloor(alr_backoff_floor);
     return update;
   }
 
@@ -108,6 +111,7 @@ NetworkControlUpdate CongestionControl::SetRelayPath(bool relay_path,
   acknowledged_bitrate_estimator_ =
       AcknowledgedBitrateEstimatorInterface::Create();
   delay_based_bwe_ = std::make_unique<DelayBasedBwe>();
+  delay_based_bwe_->SetAlrBackoffFloor(alr_backoff_floor);
   probe_bitrate_estimator_ = std::make_unique<ProbeBitrateEstimator>();
   alr_detector_ = std::make_unique<AlrDetector>();
   probe_controller_->Reset(at_time);

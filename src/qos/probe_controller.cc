@@ -155,10 +155,27 @@ std::vector<ProbeClusterConfig> ProbeController::SetEstimatedBitrate(
     DataRate bitrate, BandwidthLimitedCause bandwidth_limited_cause,
     Timestamp at_time) {
   bandwidth_limited_cause_ = bandwidth_limited_cause;
+  const bool within_probe_window =
+      at_time - time_last_probing_initiated_ <= ProbeResultWaitTime();
+  const bool congested_cause =
+      bandwidth_limited_cause ==
+          BandwidthLimitedCause::kDelayBasedLimitedDelayIncreased ||
+      bandwidth_limited_cause ==
+          BandwidthLimitedCause::kRttBasedBackOffHighRtt ||
+      bandwidth_limited_cause == BandwidthLimitedCause::kLossLimitedBwe;
+  if (within_probe_window && HasProbeRiskPolicy() &&
+      bitrate < estimated_bitrate_ * relay_config_.post_probe_drop_ratio &&
+      (HasSignificantSettledLoss(at_time) || HasModerateSettledLoss(at_time) ||
+       congested_cause)) {
+    RememberCongestedProbe(
+        at_time,
+        (HasSignificantSettledLoss(at_time) || HasModerateSettledLoss(at_time))
+            ? "unadopted_settled_loss"
+            : "unadopted_congestion");
+  }
   if (bitrate < kBitrateDropThreshold * estimated_bitrate_) {
-    if (HasSignificantSettledLoss(at_time) &&
-        at_time - time_last_probing_initiated_ <= ProbeResultWaitTime())
-      RememberCongestedProbe(at_time);
+    if (HasSignificantSettledLoss(at_time) && within_probe_window)
+      RememberCongestedProbe(at_time, "unadopted_settled_loss");
     last_drop_in_alr_ =
         alr_start_time_.has_value() ||
         (alr_end_time_ && at_time - *alr_end_time_ < kAlrEndedTimeout);
@@ -174,6 +191,12 @@ bool ProbeController::HasSignificantSettledLoss(Timestamp at_time) const {
   return relay_path_ && relay_config_.probe_settle_ms > 0 &&
          at_time - last_feedback_time_ <= TimeDelta::Seconds(1) &&
          settled_packets_ >= 20 && settled_lost_ * 10 >= settled_packets_;
+}
+
+bool ProbeController::HasModerateSettledLoss(Timestamp at_time) const {
+  return relay_path_ && relay_config_.probe_settle_ms > 0 &&
+         at_time - last_feedback_time_ <= TimeDelta::Seconds(1) &&
+         settled_packets_ >= 20 && settled_lost_ * 20 >= settled_packets_;
 }
 
 TimeDelta ProbeController::ProbeResultWaitTime() const {
@@ -234,13 +257,15 @@ void ProbeController::RecordProbeFailure(Timestamp at_time,
             probe_failure_count_, reason);
 }
 
-void ProbeController::RememberCongestedProbe(Timestamp at_time) {
+void ProbeController::RememberCongestedProbe(Timestamp at_time,
+                                             const char* reason) {
   const int probe_id = next_probe_cluster_id_ - 1;
   if (!relay_path_ || relay_config_.failed_probe_backoff_ms <= 0 ||
       last_probe_target_ <= DataRate::Zero() || !IsProbeResultValid(probe_id) ||
       probe_id == last_adopted_probe_id_ || probe_id == last_failed_probe_id_)
     return;
-  RecordProbeFailure(at_time, "unadopted_settled_loss");
+  initial_retry_deadline_ = Timestamp::MinusInfinity();
+  RecordProbeFailure(at_time, reason);
 }
 
 Timestamp ProbeController::ProbeObservationStartTime() const {
@@ -257,7 +282,7 @@ void ProbeController::OnProbeHealthFeedback(
       !probe_episode_->adopted_at.IsFinite()) return;
   auto& episode = *probe_episode_;
   if (at_time <= episode.last_feedback ||
-      latest_send_time <= episode.adopted_at ||
+      !latest_send_time.IsFinite() ||
       at_time - latest_send_time > TimeDelta::Seconds(1)) return;
   const auto deadline = episode.adopted_at +
       TimeDelta::Millis(relay_config_.post_probe_observation_ms);
@@ -272,6 +297,7 @@ void ProbeController::OnProbeHealthFeedback(
   episode.last_feedback = at_time;
   episode.non_probe_received += non_probe_received;
   if (delay_overuse) {
+    episode.saw_overuse = true;
     if (!episode.overuse_since.IsFinite()) episode.overuse_since = at_time;
   } else {
     episode.overuse_since = Timestamp::MinusInfinity();
@@ -280,10 +306,18 @@ void ProbeController::OnProbeHealthFeedback(
       at_time - episode.overuse_since >=
           TimeDelta::Millis(relay_config_.post_probe_overuse_ms);
   const bool settled_loss = HasSignificantSettledLoss(at_time);
-  if (bitrate < episode.adopted_rate * relay_config_.post_probe_drop_ratio &&
-      ((!in_alr && sustained_overuse) || settled_loss)) {
-    RecordProbeFailure(at_time, settled_loss ? "post_adoption_loss"
-                                             : "post_adoption_delay");
+  const bool moderate_settled_loss = HasModerateSettledLoss(at_time);
+  const bool bitrate_dropped =
+      bitrate < episode.adopted_rate * relay_config_.post_probe_drop_ratio;
+  if (bitrate_dropped &&
+      (episode.saw_overuse || sustained_overuse || settled_loss ||
+       moderate_settled_loss ||
+       bandwidth_limited_cause_ ==
+           BandwidthLimitedCause::kRttBasedBackOffHighRtt ||
+       bandwidth_limited_cause_ == BandwidthLimitedCause::kLossLimitedBwe)) {
+    RecordProbeFailure(at_time, (settled_loss || moderate_settled_loss)
+                                    ? "post_adoption_loss"
+                                    : "post_adoption_delay");
     return;
   }
   if (at_time < deadline) return;
@@ -458,8 +492,7 @@ std::vector<ProbeClusterConfig> ProbeController::RequestProbe(
         // Let a successful result continue through the same bounded, settled
         // policy instead of making each transient drop a lower ceiling.
         auto probes = InitiateProbing(
-            at_time, std::vector<DataRate>{suggested_probe},
-            relay_path_ && relay_config_.probe_settle_ms > 0);
+            at_time, std::vector<DataRate>{suggested_probe}, false);
         if (!probes.empty()) last_bwe_drop_probing_time_ = at_time;
         return probes;
       }
@@ -534,7 +567,7 @@ std::vector<ProbeClusterConfig> ProbeController::Process(Timestamp at_time) {
       // Evaluate once so a later unrelated loss cannot taint an old probe.
       last_timed_out_probe_id_ = probe_id;
       if (HasSignificantSettledLoss(at_time))
-        RememberCongestedProbe(at_time);
+        RememberCongestedProbe(at_time, "unadopted_settled_loss");
     }
     if (state_ == State::kWaitingForProbingResult) {
       LOG_DEBUG("kWaitingForProbingResult: timeout");
@@ -709,6 +742,10 @@ void ProbeController::SetRelayPath(bool relay_path) {
     config_.first_exponential_probe_scale = relay_config_.first_probe_scale;
     config_.second_exponential_probe_scale = relay_config_.second_probe_scale;
     config_.alr_probe_scale = relay_config_.alr_probe_scale;
+    if (relay_config_.alr_probing_interval_ms > 0) {
+      config_.alr_probing_interval =
+          TimeDelta::Millis(relay_config_.alr_probing_interval_ms);
+    }
     config_.further_exponential_probe_scale = relay_config_.further_probe_scale;
     // Use the same policy for startup, ALR and recovery. A late recovery
     // probe must not silently revert to short, burst-sensitive sampling.
@@ -756,6 +793,7 @@ void ProbeController::OnProbeResultAdopted(int id, Timestamp at_time,
         probe_episode_->last_feedback = at_time;
         probe_episode_->overuse_since = Timestamp::MinusInfinity();
         probe_episode_->non_probe_received = DataSize::Zero();
+        probe_episode_->saw_overuse = false;
       }
       // Revisions of one completed cluster must not extend its deadline or
       // erase the ordinary-traffic evidence already observed after adoption.

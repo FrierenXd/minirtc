@@ -85,7 +85,7 @@ bool AimdRateControl::TimeToReduceFurther(Timestamp at_time,
   if (at_time - time_last_bitrate_change_ >= bitrate_reduction_interval) {
     return true;
   }
-  if (ValidEstimate()) {
+  if (ValidEstimate() && !(in_alr_ && alr_backoff_floor_ > 0.0)) {
     // TODO(terelius/holmer): Investigate consequences of increasing
     // the threshold to 0.95 * LatestEstimate().
     const DataRate threshold = 0.5 * LatestEstimate();
@@ -127,6 +127,11 @@ DataRate AimdRateControl::Update(const RateControlInput& input,
 
 void AimdRateControl::SetInApplicationLimitedRegion(bool in_alr) {
   in_alr_ = in_alr;
+}
+
+void AimdRateControl::SetAlrBackoffFloor(double floor_ratio) {
+  alr_backoff_floor_ =
+      (floor_ratio > 0.0 && floor_ratio < 1.0) ? floor_ratio : 0.0;
 }
 
 void AimdRateControl::SetEstimate(DataRate bitrate, Timestamp at_time) {
@@ -249,6 +254,14 @@ void AimdRateControl::ChangeBitrate(const RateControlInput& input,
           decreased_bitrate = beta_ * link_capacity_.estimate();
         }
       }
+      if (in_alr_ && alr_backoff_floor_ > 0.0 && bitrate_is_initialized_ &&
+          current_bitrate_ > min_configured_bitrate_) {
+        const DataRate alr_floor = std::max(
+            min_configured_bitrate_, current_bitrate_ * alr_backoff_floor_);
+        if (decreased_bitrate < alr_floor) {
+          decreased_bitrate = alr_floor;
+        }
+      }
       // Avoid increasing the rate when over-using.
       if (decreased_bitrate < current_bitrate_) {
         new_bitrate = decreased_bitrate;
@@ -261,14 +274,18 @@ void AimdRateControl::ChangeBitrate(const RateControlInput& input,
           last_decrease_ = current_bitrate_ - *new_bitrate;
         }
       }
-      if (estimated_throughput < link_capacity_.LowerBound()) {
+      const DataRate capacity_sample =
+          (in_alr_ && alr_backoff_floor_ > 0.0 && new_bitrate.has_value())
+              ? std::max(estimated_throughput, *new_bitrate)
+              : estimated_throughput;
+      if (capacity_sample < link_capacity_.LowerBound()) {
         // The current throughput is far from the estimated link capacity. Clear
         // the estimate to allow an immediate update in OnOveruseDetected.
         link_capacity_.Reset();
       }
 
       bitrate_is_initialized_ = true;
-      link_capacity_.OnOveruseDetected(estimated_throughput);
+      link_capacity_.OnOveruseDetected(capacity_sample);
       // Stay on hold until the pipes are cleared.
       rate_control_state_ = RateControlState::kRcHold;
       time_last_bitrate_change_ = at_time;

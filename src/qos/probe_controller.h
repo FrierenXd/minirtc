@@ -138,9 +138,10 @@ class ProbeController {
                                      bool require_settled) const;
   const char* ContinuationBlockReason(Timestamp at_time) const;
   bool HasSignificantSettledLoss(Timestamp at_time) const;
+  bool HasModerateSettledLoss(Timestamp at_time) const;
   TimeDelta ProbeResultWaitTime() const;
   TimeDelta ContinuationObservationTime() const;
-  void RememberCongestedProbe(Timestamp at_time);
+  void RememberCongestedProbe(Timestamp at_time, const char* reason);
   void RecordProbeFailure(Timestamp at_time, const char* reason);
   bool HasProbeRiskPolicy() const;
   bool IsRecoveringProbeRisk() const;
@@ -202,6 +203,7 @@ class ProbeController {
     Timestamp last_feedback = Timestamp::MinusInfinity();
     Timestamp overuse_since = Timestamp::MinusInfinity();
     DataSize non_probe_received = DataSize::Zero();
+    bool saw_overuse = false;
     bool failed = false;
   };
   std::optional<ProbeEpisode> probe_episode_;

@@ -324,8 +324,12 @@ int ResolutionAdapter::GetResolution(int target_bitrate, int current_width,
 
   const int source_pixels = current_width * current_height;
   const int max_pixels = std::min(GetMaxPixelsForQuality(), source_pixels);
-  const int min_pixels =
+  const int base_min_pixels =
       std::min(limits.front().width * limits.front().height, max_pixels);
+  const int adaptive_min_pixels =
+      GetMinAdaptivePixels(current_width, current_height);
+  const int min_pixels =
+      std::min(max_pixels, std::max(base_min_pixels, adaptive_min_pixels));
 
   const float estimated_pixels_f =
       video_degradation_preference_ ==
@@ -338,7 +342,7 @@ int ResolutionAdapter::GetResolution(int target_bitrate, int current_width,
       std::max(static_cast<float>(min_pixels),
                std::min(estimated_pixels_f, static_cast<float>(max_pixels)))));
 
-  if (estimated_pixels == min_pixels) {
+  if (estimated_pixels == min_pixels && min_pixels == base_min_pixels) {
     std::tie(*target_width, *target_height) =
         MinimumResolution(current_width, current_height);
     return 0;
@@ -346,6 +350,12 @@ int ResolutionAdapter::GetResolution(int target_bitrate, int current_width,
   if (!BuildStrictAspectResolution(current_width, current_height,
                                    estimated_pixels, min_pixels, max_pixels,
                                    target_width, target_height)) {
+    if (min_pixels > base_min_pixels) {
+      std::tie(*target_width, *target_height) = FitVideoResolution(
+          current_width, current_height, 0, 0, {},
+          static_cast<int>(estimated_pixels));
+      return (*target_width >= 2 && *target_height >= 2) ? 0 : -1;
+    }
     *target_width = -1;
     *target_height = -1;
     return -1;

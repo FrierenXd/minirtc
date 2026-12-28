@@ -280,6 +280,8 @@ class IceTransport {
   TraversalType traversal_type_ = TraversalType::TUnknown;
   std::string local_endpoint_;
   std::string remote_endpoint_;
+  std::string selected_pair_key_;
+  bool selected_pair_applied_to_controller_ = false;
   void* user_data_ = nullptr;
 
  private:

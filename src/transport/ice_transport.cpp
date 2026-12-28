@@ -563,16 +563,29 @@ void IceTransport::OnNewSelectedPair(NiceAgent* agent, guint stream_id,
   LOG_DEBUG("Selected ICE addresses: local={} remote={}", local_address, remote_address);
   const bool relay = local->type == NICE_CANDIDATE_TYPE_RELAYED ||
                      remote->type == NICE_CANDIDATE_TYPE_RELAYED;
+  const std::string pair_key =
+      std::string(CandidateTypeName(local->type)) + "/" +
+      CandidateTransportName(local->transport) + ":" + local_address + "->" +
+      CandidateTypeName(remote->type) + "/" +
+      CandidateTransportName(remote->transport) + ":" + remote_address;
   TraversalType previous;
+  bool pair_changed = false;
   {
     std::lock_guard lock(selected_pair_mutex_);
     previous = traversal_type_;
     traversal_type_ = relay ? TraversalType::TRelay : TraversalType::TP2P;
     local_endpoint_ = relay ? "" : local_address;
     remote_endpoint_ = relay ? "" : remote_address;
+    pair_changed =
+        (pair_key != selected_pair_key_) || !selected_pair_applied_to_controller_;
+    selected_pair_key_ = pair_key;
+    if (ice_transport_controller_) {
+      selected_pair_applied_to_controller_ = true;
+    }
   }
   if (on_selected_route_ && previous != (relay ? TraversalType::TRelay : TraversalType::TP2P))
     on_selected_route_(relay);
+  if (!pair_changed) return;
   if (relay) {
     LOG_INFO("Traversal using relay server");
     if (previous != TraversalType::TRelay &&
